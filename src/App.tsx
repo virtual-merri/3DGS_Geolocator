@@ -270,7 +270,7 @@ function App() {
   const fileButton = (label: string, accept_: string, fn: (f?: File) => void, cls = '') => <label className={'btn ' + cls}>{label}<input type="file" accept={accept_} hidden onChange={e => { fn(e.target.files?.[0]); e.target.value = ''; }} /></label>;
   const resOf = (id: string) => s?.residuals.find(r => r.id === id);
   const hint = levelPicks ? `Levelling: click ground point ${levelPicks.length + 1} of 3 (wide triangle).` : groundPick ? 'Click a point on the ground in the 3D view.' :
-    !model ? 'Load a Gaussian Splat PLY to begin.' : active ? `${active}: ${points.find(p => p.id === active)?.local ? 'now click the same feature on the map' : 'now click the same feature in the 3D view'}.` : 'Click a recognisable feature in the 3D view or on the map to start a control point.';
+    !model ? 'Load a splat or point cloud to begin.' : active ? `${active}: ${points.find(p => p.id === active)?.local ? 'now click the same feature on the map' : 'now click the same feature in the 3D view'}.` : 'Click a recognisable feature in the 3D view or on the map to start a control point.';
   const selEN = mapSel && !crs.geographic ? project(mapSel.lat, mapSel.lon, crs) : null;
 
   return <div className="app" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); openPly(e.dataTransfer.files[0]); }}>
