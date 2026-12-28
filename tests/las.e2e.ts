@@ -1,0 +1,28 @@
+import { createRequire } from 'module';
+import { readFileSync } from 'fs';
+const { chromium } = createRequire(import.meta.url)('/opt/npm-tools/node_modules/playwright');
+(async () => {
+  const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const page = await b.newPage({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
+  const errors: string[] = []; page.on('pageerror', (e: any) => errors.push(e.message));
+  page.on('console', (m: any) => m.type() === 'error' && !/ERR_/.test(m.text()) && console.log('console:', m.text()));
+  const state = async (l: string) => console.log(l, JSON.stringify(await page.evaluate(() => [document.querySelector('.error')?.textContent, document.querySelector('.empty')?.textContent, document.querySelector('.picked summary')?.textContent, document.querySelectorAll('.points tbody tr').length])));
+  await page.goto('file://' + process.cwd() + '/splat-georeferencer.html');
+  await page.screenshot({ path: 'tests/out/splash.png' });
+  await page.getByRole('button', { name: 'Get started' }).click();
+  await page.setInputFiles('header input[accept*=".las"]', 'tests/out/sample.las');
+  await page.waitForSelector('.info', { timeout: 120000 });
+  await page.getByRole('button', { name: 'Top view' }).click(); await page.waitForTimeout(6000);
+  await page.locator('.viewer canvas').click({ position: { x: 400, y: 300 } }); await page.waitForTimeout(3000);
+  await state('after pick'); console.log('pick made a control point:', await page.locator('.points tbody tr').count() === 1);
+  await page.setInputFiles('.bar input[accept=".csv"]', { name: 'c.csv', mimeType: 'text/csv', buffer: Buffer.from('id,local_x,local_y,local_z,easting,northing,elevation\nCP1,0,0,0,320500,5818000,40\nCP2,40,0,0,320540,5818000,40\nCP3,0,30,0,320500,5818030,40\n') });
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: 'tests/out/las.png' });
+  const dl = page.waitForEvent('download', { timeout: 100000 });
+  await page.getByRole('button', { name: 'Export ArcGIS Pro package' }).click();
+  dl.catch(() => {}); await page.waitForTimeout(20000); await state('20s after export');
+  await (await dl).saveAs('tests/out/las.zip');
+  console.log('checks:', (await page.locator('.report').innerText()).replace(/\n+/g, ' | '));
+  console.log('zip bytes:', readFileSync('tests/out/las.zip').length, '| page errors:', errors.length ? errors : 'none');
+  await b.close();
+})();

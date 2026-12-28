@@ -1,5 +1,7 @@
 # Splat Georeferencer
 
+Current release: see the splash page or `version.json`. Earlier releases are in `Archive/`.
+
 Download `splat-georeferencer.html` and open it in a current desktop Chrome or Edge. There is nothing to install.
 An internet connection is needed only for map imagery. Splat files are not uploaded anywhere.
 
@@ -59,6 +61,19 @@ LCC2 was tested only on synthetic scenes built from the published format descrip
 The LCC2 reader follows the XGRIDS LCC2 white paper (https://github.com/xgrids/LCC2Whitepaper).
 Section 5 of that document has licence conditions, including attribution; read it before
 distributing this tool.
+
+## Point clouds (LAS)
+
+LAS 1.0 to 1.4, point formats 0 to 10. The file is streamed; up to 3,000,000 points are displayed and
+**all** points are exported. Only X, Y, Z (and waveform direction vectors) change; every other attribute
+is preserved. The CRS is written into the LAS (WKT for 1.4, GeoTIFF keys for earlier) plus a `.prj`.
+Old CRS records are replaced. **LAZ is not supported yet**: convert to LAS first. Very large exports are
+limited by browser memory, and the ArcGIS ZIP by the 4 GB ZIP limit.
+
+## Releasing
+
+`node release.mjs [version]` archives the current app, raises the build number, sets the build date
+and rebuilds.
 
 ## Limits
 

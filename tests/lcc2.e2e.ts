@@ -12,6 +12,7 @@ const ab = (b: Buffer) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) 
     const page = await b.newPage({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
     const errors: string[] = []; page.on('pageerror', (e: any) => errors.push(e.message));
     await page.goto('file://' + process.cwd() + '/dist/splat-georeferencer.html');
+    await page.getByRole('button', { name: 'Get started' }).click();
     await page.setInputFiles('header input[webkitdirectory]', `tests/out/lcc2_${kind}/scene`);
     await page.waitForSelector('.info, .error', { timeout: 120000 });
     if (await page.locator('.error').count()) { console.log(kind, 'FAIL', await page.locator('.error').innerText()); fails++; continue; }

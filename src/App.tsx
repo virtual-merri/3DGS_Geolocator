@@ -4,10 +4,11 @@ import { makeCrs, project, unproject, wkt } from './geo';
 import { solve, Settings, Solution, UP_MATRIX, levelFromPoints, Up } from './transform';
 import { SplatRenderer, Cam, matrices, cameraBasis } from './renderer';
 import { MapView, Basemap, Overlay } from './MapView';
-import { Point, toCsv, fromCsv, documents } from './handoff';
+import { Point, toCsv, fromCsv, documents, lasDocuments } from './handoff';
 import { mv, M3, V3 } from './math';
 import { zip } from './zip';
-declare const DATA_WORKER: string, SORT_WORKER: string;
+declare const DATA_WORKER: string, SORT_WORKER: string, APP_VERSION: string, APP_BUILD: number, BUILD_DATE: string;
+const BUILD = `Version ${APP_VERSION} · build ${APP_BUILD} · ${new Date(BUILD_DATE + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })}`;
 
 const COLORS = ['#ff5a5f', '#3ecf8e', '#4ea8ff', '#ffc53d', '#c084fc', '#22d3ee', '#fb923c', '#f472b6'];
 const DEFAULT: Settings = { mode: '2d', level: UP_MATRIX['+Y'], lockScale: true, vertical: 'points', groundElevation: null, groundLocalZ: 0, verticalOffset: 0, nudgeE: 0, nudgeN: 0, nudgeRot: 0, tolerance: 1 };
@@ -28,6 +29,8 @@ function Field(p: { value: string; onCommit: (v: string) => void; w?: number; di
 
 function App() {
   const [model, setModel] = useState<any>(null);
+  const [splash, setSplash] = useState(true);
+  const isCloud = model?.kind === 'las';
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [hist, setHist] = useState<{ past: Point[][]; now: Point[]; future: Point[][] }>({ past: [], now: [], future: [] });
@@ -196,7 +199,7 @@ function App() {
   }, []);
   const topView = () => { cam.current.pitch = 1.55; cam.current.yaw = -Math.PI / 2; dirty.current = true; };
 
-  const openPly = (f?: File) => { if (!f) return; if (model && f.name !== model.name && f.name !== savedName.current && points.length) { commit([]); setActive(null); set({ groundLocalZ: 0, nudgeE: 0, nudgeN: 0, nudgeRot: 0, verticalOffset: 0 }); setError('A different PLY was loaded, so the previous control points were cleared (Undo brings them back).'); return load(f); } setError(''); load(f); };
+  const openPly = (f?: File) => { if (!f) return; if (!savedName.current) { const u: Up = /\.la[sz]$/i.test(f.name) ? '+Z' : '+Y'; setUp(u); set({ level: UP_MATRIX[u] }); } if (model && f.name !== model.name && f.name !== savedName.current && points.length) { commit([]); setActive(null); set({ groundLocalZ: 0, nudgeE: 0, nudgeN: 0, nudgeRot: 0, verticalOffset: 0 }); setError('A different PLY was loaded, so the previous control points were cleared (Undo brings them back).'); return load(f); } setError(''); load(f); };
   const load = (f: File) => { setLastReport(null); file.current = f; setBusy('Loading…'); dataWorker.postMessage({ type: 'load', file: f }); };
   const openLcc2 = (list: FileList) => {
     const folder = Array.from(list).map(f => ({ path: (f as any).webkitRelativePath || f.name, file: f }));
@@ -229,6 +232,7 @@ function App() {
     if (!s || !model) return;
     setError(''); setBusy('Exporting…');
     try {
+      if (isCloud) { await exportCloud(kind); setBusy(''); return; }
       const Lt = cfg.level, c = mv(s.R, [0, 1, 2].map(k => (model.lo[k] + model.hi[k]) / 2));
       const origin: V3 = [Math.round(c[0] * s.scale + s.t[0]), Math.round(c[1] * s.scale + s.t[1]), Math.round(c[2] * s.scale + s.t[2])];
       const comments = [`georeferenced EPSG:${epsg} (${crs.name}); vertical ${vcrs}`, absolute ? 'coordinates are absolute projected metres' : `add data origin ${origin.join(' ')} to x y z`];
@@ -249,6 +253,18 @@ function App() {
     setBusy('');
   };
 
+  const exportCloud = async (kind: 'ply' | 'package') => {
+    const sl = s!, base = model.name.replace(/\.la[sz]$/i, '').replace(/[^\p{L}\p{N} ._-]+/gu, ' '), name = `${base}_EPSG${epsg}.las`;
+    const r = await call({ type: 'exportLas', target: { R: sl.R, scale: sl.scale, t: sl.t, epsg, wkt: wkt(crs), verticalEpsg: vcrs === VCRS[0] ? 5711 : null } });
+    setLastReport({ checks: r.checks, origin: null });
+    if (r.checks.some((x: any) => !x.pass)) throw new Error('Read-back verification failed, so nothing was saved: ' + r.checks.filter((x: any) => !x.pass).map((x: any) => x.name).join(', '));
+    const d = lasDocuments({ file: name, source: model.name, crs, vcrs, absolute: true, origin: [0, 0, 0], sol: sl, settings: cfg, min: r.min, max: r.max, accepted: accept, build: BUILD, count: model.count }, r.checks);
+    if (kind === 'ply') { download(name, r.blob); download(name.replace(/las$/, 'prj'), d.prj); }
+    else download(`${base}_ArcGIS_handoff.zip`, zip([
+      { name, parts: [new Uint8Array(await r.blob.arrayBuffer())] }, { name: name.replace(/las$/, 'prj'), parts: [d.prj] }, { name: 'metadata.json', parts: [JSON.stringify(d.meta, null, 2)] },
+      { name: 'control_points.csv', parts: [toCsv(points, crs, (a, b) => project(a, b, crs))] }, { name: 'import_guide.txt', parts: [d.guide] }, { name: 'validation_report.md', parts: [d.report] }]));
+  };
+
   const step = !model ? 1 : ready.filter(p => p.role === 'control').length < 2 ? 2 : !s ? 3 : lastReport ? 5 : 4;
   const num = (v: string) => v.trim() === '' || !Number.isFinite(+v) ? null : +v;
   const fileButton = (label: string, accept_: string, fn: (f?: File) => void, cls = '') => <label className={'btn ' + cls}>{label}<input type="file" accept={accept_} hidden onChange={e => { fn(e.target.files?.[0]); e.target.value = ''; }} /></label>;
@@ -258,10 +274,20 @@ function App() {
   const selEN = mapSel && !crs.geographic ? project(mapSel.lat, mapSel.lon, crs) : null;
 
   return <div className="app" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); openPly(e.dataTransfer.files[0]); }}>
+    {splash && <div className="splash" role="dialog" aria-label="About Splat Georeferencer">
+      <div>
+        <h1>Splat Georeferencer</h1>
+        <p>Places 3D Gaussian Splats and point clouds in real-world coordinates. Click features in the 3D view, match them on the map, then export for ArcGIS Pro.</p>
+        <p><b>Opens:</b> Gaussian Splat PLY, XGRIDS LCC2 folders, LAS point clouds.<br /><b>Exports:</b> georeferenced PLY or LAS, default GDA2020 / MGA Zone 55.</p>
+        <p className="dim">Your files stay on this computer. ArcGIS Pro import has not yet been verified.</p>
+        <button className="primary" autoFocus onClick={() => setSplash(false)}>Get started</button>
+        <p className="dim build">{BUILD}</p>
+      </div>
+    </div>}
     <header>
-      <b>Splat Georeferencer</b>
-      <ol>{['Load splat', 'Match points', 'Calculate', 'Review', 'Export'].map((t, i) => <li key={t} className={step === i + 1 ? 'on' : step > i + 1 ? 'done' : ''}>{i + 1}. {t}</li>)}</ol>
-      {fileButton('Load PLY', '.ply', openPly, 'primary')}
+      <b>Splat Georeferencer</b><button title={BUILD} onClick={() => setSplash(true)}>About · v{APP_VERSION}</button>
+      <ol>{['Load data', 'Match points', 'Calculate', 'Review', 'Export'].map((t, i) => <li key={t} className={step === i + 1 ? 'on' : step > i + 1 ? 'done' : ''}>{i + 1}. {t}</li>)}</ol>
+      {fileButton('Load PLY / LAS', '.ply,.las,.laz', openPly, 'primary')}
       {folderButton('primary')}
       <button onClick={() => download('georef_project.json', JSON.stringify(projectJson(), null, 2))}>Save project</button>
       {fileButton('Open project', '.json', f => openText(f, t => restore(JSON.parse(t))))}
@@ -279,12 +305,12 @@ function App() {
           <label>Cut top <input type="range" min="1" max="100" value={cut} onChange={e => setCut(+e.target.value)} /></label>
           {model?.shownDegree > 0 && <label><input type="checkbox" checked={useSH} onChange={e => setUseSH(e.target.checked)} /> SH</label>}
         </div>
-        {!model && !busy && <div className="empty"><p>Drop a 3D Gaussian Splat <code>.ply</code> here, or choose an LCC2 folder</p>{fileButton('Choose PLY', '.ply', openPly, 'primary')}{folderButton('primary')}<p className="dim">Files stay on this computer.</p>{savedName.current && <p>Project expects <b>{savedName.current}</b></p>}</div>}
+        {!model && !busy && <div className="empty"><p>Drop a Gaussian Splat <code>.ply</code> or point cloud <code>.las</code> here, or choose an LCC2 folder</p>{fileButton('Choose PLY / LAS', '.ply,.las,.laz', openPly, 'primary')}{folderButton('primary')}<p className="dim">Files stay on this computer.</p>{savedName.current && <p>Project expects <b>{savedName.current}</b></p>}</div>}
         {busy && <div className="empty"><p>{busy}</p></div>}
-        {model && <div className="info">{model.name} · {model.count.toLocaleString()} Gaussians · SH degree {model.degree} · drag to orbit, right-drag to pan, wheel to zoom
+        {model && <div className="info">{model.name} · {model.count.toLocaleString()} {isCloud ? <>points (LAS {model.las}, coloured by {model.colour}){model.shown < model.count && `, ${model.shown.toLocaleString()} shown, all exported`}{model.shift.some((v: number) => v) && ` · local = file coordinates minus ${model.shift.join(', ')}`}</> : <>Gaussians · SH degree {model.degree}</>} · drag to orbit, right-drag to pan, wheel to zoom
           {model.lcc2 && <> · LCC2 ({model.lcc2.splatType || 'chunks'}), check it is upright{model.lcc2.epsg ? ` · file says EPSG:${model.lcc2.epsg}, not applied` : ''}{model.lcc2.notes.map((n: string) => ` · ${n}`)}</>}
           {savedName.current && savedName.current !== model.name && <b className="warn"> · project was saved with {savedName.current}</b>}</div>}
-        {picked && <details className="picked"><summary>Gaussian #{picked.index}: {picked.local.map((v: number) => v.toFixed(3)).join(', ')}</summary><table><tbody>{picked.attributes.map(([n, v]: [string, number]) => <tr key={n}><td>{n}</td><td>{+v.toFixed(6)}</td></tr>)}</tbody></table></details>}
+        {picked && <details className="picked"><summary>{isCloud ? 'Point' : 'Gaussian'} #{picked.index}: {picked.local.map((v: number) => v.toFixed(3)).join(', ')}</summary><table><tbody>{picked.attributes.map(([n, v]: [string, number]) => <tr key={n}><td>{n}</td><td>{+v.toFixed(6)}</td></tr>)}</tbody></table></details>}
       </section>
       <section className="right">
         <MapView view={view} setView={setView} basemap={basemap} googleKey={gkey} picking={!!active}
@@ -365,9 +391,9 @@ function App() {
           {s.messages.map(m => <p key={m} className="warn">{m}</p>)}
           {s.status === 'bad' && <label className="row"><input type="checkbox" checked={accept} onChange={e => setAccept(e.target.checked)} /> Export anyway; I accept these errors</label>}
         </>}
-        <button className="primary" disabled={!canExport || !!busy} onClick={() => doExport('ply')}>Export georeferenced PLY</button>
+        <button className="primary" disabled={!canExport || !!busy} onClick={() => doExport('ply')}>Export georeferenced {isCloud ? 'LAS' : 'PLY'}</button>
         <button className="primary" disabled={!canExport || !!busy} onClick={() => doExport('package')}>Export ArcGIS Pro package</button>
-        {lastReport && <div className="report">{lastReport.checks.map((c: any) => <div key={c.name}>{c.pass ? '✓' : '✗'} {c.name}</div>)}<div>Data Origin: <code>{lastReport.origin.join(', ')}</code></div></div>}
+        {lastReport && <div className="report">{lastReport.checks.map((c: any) => <div key={c.name}>{c.pass ? '✓' : '✗'} {c.name}</div>)}{lastReport.origin && <div>Data Origin: <code>{lastReport.origin.join(', ')}</code></div>}</div>}
       </div>
     </footer>
   </div>;

@@ -114,3 +114,51 @@ ArcGIS Pro import has not been tested.
 `;
   return { meta, settings, guide, report };
 }
+
+export function lasDocuments(i: ExportInfo & { build: string; count: number }, checks: Check[]) {
+  const { crs, sol } = i, f = (v: number, d = 4) => v.toFixed(d), prj = wkt(crs);
+  const meta = {
+    file: i.file, sourceFile: i.source, created: new Date().toISOString(), application: i.build,
+    horizontalCrs: { epsg: crs.code, name: crs.name, wkt: prj }, verticalCrs: i.vcrs, units: 'metre', boundsProjected: { min: i.min, max: i.max },
+    transformation: { formula: 'projected = scale * R * local + t', scale: sol.scale, R_rowMajor: sol.R, t: sol.t, mode: i.settings.mode, heightSource: sol.heightSource },
+    quality: { status: sol.status, rmsControlM: sol.rmsControl, rmsCheckM: sol.rmsCheck, warnings: sol.messages, warningsAcceptedByUser: i.accepted },
+  };
+  const guide = `Point cloud in ArcGIS Pro
+=========================
+NOT YET VERIFIED IN ARCGIS PRO. Check the result against your basemap before relying on it.
+
+File               : ${i.file}
+Coordinate system  : ${crs.name} (EPSG:${crs.code}), stored in the LAS header; a matching .prj is included
+Vertical           : ${i.vcrs}
+
+1. Unzip to a local folder.
+2. In ArcGIS Pro add the .las file to a Local or Global Scene (or run Create LAS Dataset first).
+3. Coordinates are already in projected metres. Do not enter any data origin or offset.
+4. Check position and rotation at both ends of the site, and elevation against the ground.
+`;
+  const report = `# Validation report
+
+Source: ${i.source}
+Export: ${i.file}
+Points: ${i.count.toLocaleString()}
+Application: ${i.build}
+
+## Read-back checks
+${checks.map(c => `- ${c.pass ? 'PASS' : 'FAIL'}: ${c.name} (${c.detail})`).join('\n')}
+
+## Transformation
+- CRS: EPSG:${crs.code}; vertical: ${i.vcrs}
+- Scale ${f(sol.scale, 6)}; rotation ${f(sol.heading)} deg anticlockwise
+- RMS control ${f(sol.rmsControl, 3)} m${sol.rmsCheck === null ? '' : `; RMS check ${f(sol.rmsCheck, 3)} m`}
+${sol.messages.map(m => `- Warning: ${m}`).join('\n')}
+
+## Control point residuals (m)
+| Point | Role | dE | dN | Horizontal |
+|---|---|---|---|---|
+${sol.residuals.map(r => `| ${r.id} | ${r.role} | ${f(r.dE, 3)} | ${f(r.dN, 3)} | ${f(r.h, 3)} |`).join('\n')}
+
+## Not covered
+ArcGIS Pro import has not been tested.
+`;
+  return { meta, prj, guide, report };
+}

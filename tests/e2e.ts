@@ -12,7 +12,8 @@ const { chromium } = createRequire(import.meta.url)('/opt/npm-tools/node_modules
   page.on('pageerror', (e: any) => errors.push(e.message));
   page.on('console', (m: any) => m.type() === 'error' && !/ERR_|Failed to load/.test(m.text()) && errors.push(m.text()));
   await page.goto('file://' + process.cwd() + '/dist/splat-georeferencer.html');
-  await page.setInputFiles('header input[accept=".ply"]', 'tests/out/sample_yup.ply');
+    await page.getByRole('button', { name: 'Get started' }).click();
+  await page.setInputFiles('header input[accept*=".ply"]', 'tests/out/sample_yup.ply');
   await page.waitForSelector('.info', { timeout: 120000 });
   await page.getByRole('button', { name: 'Top view' }).click();
   await page.waitForTimeout(8000);
@@ -85,6 +86,7 @@ const { chromium } = createRequire(import.meta.url)('/opt/npm-tools/node_modules
   console.log('checks:', (await page.locator('.report').innerText()).replace(/\n+/g, ' | '));
   // reload project + CSV in a fresh page
   await page.evaluate(() => localStorage.clear()); await page.reload();
+  await page.getByRole('button', { name: 'Get started' }).click();
   await page.setInputFiles('header input[accept=".json"]', 'tests/out/georef_project.json');
   await page.waitForTimeout(500);
   console.log('project restored rows:', await page.locator('.points tbody tr').count());
@@ -92,7 +94,7 @@ const { chromium } = createRequire(import.meta.url)('/opt/npm-tools/node_modules
   await page.waitForTimeout(300);
   console.log('csv imported rows:', await page.locator('.points tbody tr').count());
   // exported PLY reloads
-  await page.setInputFiles('header input[accept=".ply"]', 'tests/out/sample_yup_EPSG7855.ply');
+  await page.setInputFiles('header input[accept*=".ply"]', 'tests/out/sample_yup_EPSG7855.ply');
   await page.waitForSelector('.info', { timeout: 120000 });
   console.log('exported PLY reloaded:', await page.locator('.info').innerText());
   writeFileSync('tests/out/truth.json', JSON.stringify({ R, T }));

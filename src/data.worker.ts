@@ -3,19 +3,39 @@ import { quatToMat, Quat, mv } from './math';
 import { transformPly, validate, Xform, ExportOpts } from './apply';
 import { loadLcc2, Source, Lcc2Info } from './lcc2';
 import { toStandard } from './standard';
+import { loadCloud, writeGeoreferenced, Cloud, LasTarget } from './las';
 
 let ply: Ply;
+let cloud: Cloud | null = null, cloudFile: File;
 let centers: Float32Array, alpha: Float32Array;
 const post = (m: any, t: Transferable[] = []) => (self as any).postMessage(m, t);
 const sig = (x: number) => 1 / (1 + Math.exp(-x));
 const toHalf = (() => { const f = new Float32Array(1), u = new Uint32Array(f.buffer); return (v: number) => { f[0] = v; const x = u[0], s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 255) - 112, m = x & 0x7fffff; return e <= 0 ? s : e >= 31 ? s | 0x7bff : s | (e << 10) | (m >>> 13); }; })();
 
+/** Point clouds are drawn as small opaque round splats, using the same renderer. */
+async function loadPoints(file: File) {
+  const c = await loadCloud(file, 3_000_000, f => post({ type: 'progress', text: `Reading points… ${Math.round(f * 100)}%` }));
+  const n = c.count, h = c.header;
+  cloud = c; cloudFile = file; centers = c.xyz; alpha = new Float32Array(n).fill(1);
+  const min = [0, 1, 2].map(k => h.min[k] - c.shift[k]), max = [0, 1, 2].map(k => h.max[k] - c.shift[k]);
+  const spacing = Math.sqrt(Math.max(1, (max[0] - min[0]) * (max[1] - min[1])) / n), r2 = Math.min(0.15, Math.max(0.005, spacing * 0.5)) ** 2;
+  const splats = new Float32Array(4096 * Math.ceil(n / 1024) * 4);
+  for (let i = 0; i < n; i++) splats.set([centers[i * 3], centers[i * 3 + 1], centers[i * 3 + 2], 1, r2, 0, 0, r2, 0, r2, ...[0, 1, 2].map(k => (c.rgb[i * 3 + k] - 0.5) / 0.28209479177387814), 0, 0, 0], i * 16);
+  const step = Math.max(1, Math.floor(n / 100000)), axis = [0, 1, 2].map(k => { const a: number[] = []; for (let i = 0; i < n; i += step) a.push(centers[i * 3 + k]); return a.sort((u, v) => u - v); });
+  const q = (k: number, f: number) => axis[k][Math.floor(f * (axis[k].length - 1))];
+  const c2 = centers.slice();
+  post({ type: 'loaded', kind: 'las', name: file.name, count: h.count, shown: n, degree: 0, shownDegree: 0, shift: c.shift, colour: c.colourSource, las: `${h.major}.${h.minor}, format ${h.format}`,
+    min, max, lo: [q(0, .02), q(1, .02), q(2, .02)], hi: [q(0, .98), q(1, .98), q(2, .98)], splats, sh: null, centers: c2 }, [splats.buffer, c2.buffer]);
+}
+
 async function load(file: File | null, folder?: Source[]) {
+  if (file && /\.la[sz]$/i.test(file.name)) return loadPoints(file);
   post({ type: 'progress', text: 'Reading file…' });
   let lcc2: Lcc2Info | null = null;
   if (folder) { const r = await loadLcc2(folder, text => post({ type: 'progress', text })); ply = r.ply; lcc2 = r.info; }
   else ply = parsePly(await file!.arrayBuffer());
   const name = lcc2 ? `${lcc2.name}.lcc2` : file!.name;
+  cloud = null;
   const L = layout(ply), n = ply.count;
   if (!n) throw new Error('The PLY contains no Gaussians.');
   post({ type: 'progress', text: `Decoding ${n.toLocaleString()} Gaussians…` });
@@ -49,7 +69,7 @@ async function load(file: File | null, folder?: Source[]) {
 
 function pick(m: { mvp: number[]; x: number; y: number; w: number; h: number; up: number[]; cut: number }) {
   const M = m.mvp, found: { i: number; d: number; r: number }[] = [];
-  for (let radius = 6; radius <= 24 && !found.length; radius *= 2) for (let i = 0; i < ply.count; i++) {
+  for (let radius = cloud ? 4 : 6; radius <= 24 && !found.length; radius *= 2) for (let i = 0; i < alpha.length; i++) {
     if (alpha[i] < 0.1) continue;
     const x = centers[i * 3], y = centers[i * 3 + 1], z = centers[i * 3 + 2];
     if (m.up[0] * x + m.up[1] * y + m.up[2] * z > m.cut) continue;
@@ -58,6 +78,7 @@ function pick(m: { mvp: number[]; x: number; y: number; w: number; h: number; up
     const r = Math.hypot(sx - m.x, sy - m.y); if (r <= radius) found.push({ i, d: w, r });
   }
   if (!found.length) return null;
+  if (cloud) return found.reduce((a, b) => (b.d < a.d ? b : a)).i; // nearest point under the cursor
   found.sort((a, b) => a.d - b.d);
   let acc = 0, depth = found[0].d;
   for (const f of found) { acc += (1 - acc) * alpha[f.i] * Math.exp(-(f.r * f.r) / 32); depth = f.d; if (acc > 0.6) break; }
@@ -65,6 +86,7 @@ function pick(m: { mvp: number[]; x: number; y: number; w: number; h: number; up
   return near.reduce((a, b) => (b.r < a.r ? b : a)).i;
 }
 function attributes(i: number) {
+  if (cloud) return [['file x', centers[i * 3] + cloud.shift[0]], ['file y', centers[i * 3 + 1] + cloud.shift[1]], ['file z', centers[i * 3 + 2] + cloud.shift[2]], ['intensity', cloud.intensity[i]], ['classification', cloud.classification[i]]] as [string, number][];
   const dv = new DataView(ply.data.buffer, ply.data.byteOffset + i * ply.stride, ply.stride);
   return ply.props.map(p => [p.name, reader(p.type)(dv, p.offset)] as [string, number]);
 }
@@ -96,6 +118,10 @@ onmessage = async (e: MessageEvent) => {
   try {
     if (m.type === 'load') await load(m.file, m.folder);
     else if (m.type === 'pick') { const i = pick(m); post({ type: 'result', id: m.id, value: i === null ? null : { index: i, local: [centers[i * 3], centers[i * 3 + 1], centers[i * 3 + 2]], attributes: attributes(i) } }); }
+    else if (m.type === 'exportLas') {
+      const to: LasTarget = { ...m.target, shift: cloud!.shift };
+      post({ type: 'result', id: m.id, value: await writeGeoreferenced(cloudFile, to, f => post({ type: 'progress', text: `Transforming points… ${Math.round(f * 100)}%` })) });
+    }
     else if (m.type === 'export') post({ type: 'result', id: m.id, value: await doExport(m.xform, m.opts, m.standard) });
   } catch (err: any) { post({ type: 'error', id: m.id, message: err?.message || String(err) }); }
 };
